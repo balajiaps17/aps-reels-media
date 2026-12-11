@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>APS Solar Tech - AI Bridge</title>
+<style>
+  :root {
+    --bg: #f6f5f1; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a65; --line: #e4e2db;
+    --balaji: #1f4e79; --chatgpt: #0f7a5c; --claude: #b4532a; --system: #6b6a65;
+    --ok: #1d7a3a; --warn: #a86200; --bad: #b3261e; --accent: #f2b705;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", "Noto Sans Tamil", sans-serif; color: var(--ink); background: var(--bg); }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 18px; background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .2px; }
+  header h1 span { color: var(--accent); }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12px; background: #fff; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.ok, .dot.ready { background: var(--ok); } .dot.busy { background: var(--accent); }
+  .dot.error, .dot.not_configured { background: var(--bad); }
+  .spacer { flex: 1; }
+  .sim { background: #fff4d6; border: 1px solid #f0d58a; color: #7a5600; padding: 6px 18px; font-size: 13px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; height: calc(100vh - 52px); }
+  main.has-sim { height: calc(100vh - 84px); }
+  #thread { flex: 1; min-height: 0; overflow-y: auto; padding: 18px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 860px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--muted); border-radius: 8px; padding: 9px 12px; }
+  .msg.balaji { border-left-color: var(--balaji); align-self: flex-end; background: #eef4fa; }
+  .msg.chatgpt { border-left-color: var(--chatgpt); }
+  .msg.claude { border-left-color: var(--claude); }
+  .msg.system { border-left-color: var(--system); background: transparent; border-style: dashed; font-size: 13px; color: var(--muted); }
+  .meta { font-size: 12px; color: var(--muted); margin-bottom: 4px; display: flex; gap: 8px; flex-wrap: wrap; }
+  .who { font-weight: 600; }
+  .balaji .who { color: var(--balaji); } .chatgpt .who { color: var(--chatgpt); } .claude .who { color: var(--claude); }
+  .tag { font-size: 11px; padding: 0 6px; border-radius: 4px; background: #f0efe9; }
+  .tag.simulated { background: #fff4d6; color: #7a5600; }
+  .body { white-space: pre-wrap; word-wrap: break-word; }
+  .body .accepted { color: var(--ok); } .body .refused { color: var(--bad); }
+  .atts a { display: inline-block; margin: 6px 6px 0 0; font-size: 12px; }
+  #composer { border-top: 1px solid var(--line); background: var(--panel); padding: 10px 18px; display: grid; gap: 8px; }
+  #composer textarea { width: 100%; min-height: 64px; resize: vertical; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  button, select, input { font: inherit; }
+  button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; cursor: pointer; }
+  button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
+  button:disabled { opacity: .5; cursor: default; }
+  select, input[type=text], input[type=number], input[type=url] { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  .left { display: flex; flex-direction: column; min-height: 0; }
+  aside { border-left: 1px solid var(--line); background: var(--panel); overflow-y: auto; padding: 14px 16px; }
+  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: var(--muted); margin: 18px 0 8px; }
+  aside h2:first-child { margin-top: 0; }
+  .item { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 10px; }
+  .item h3 { margin: 0 0 4px; font-size: 14px; }
+  .stages { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; margin: 8px 0; }
+  .stage { height: 22px; border-radius: 4px; background: #eceae3; font-size: 11px; display: flex; align-items: center; justify-content: center; color: var(--muted); }
+  .stage.done { background: #cfe8d6; color: var(--ok); }
+  .stage.current { background: var(--accent); color: #1d1d1b; font-weight: 700; }
+  .stage.o-chatgpt { box-shadow: inset 0 -3px 0 var(--chatgpt); } .stage.o-claude { box-shadow: inset 0 -3px 0 var(--claude); } .stage.o-balaji { box-shadow: inset 0 -3px 0 var(--balaji); }
+  .small { font-size: 12px; color: var(--muted); }
+  .status-active { color: var(--ok); } .status-paused, .status-rejected, .status-cancelled { color: var(--bad); } .status-authorised { color: var(--balaji); }
+  details { margin-top: 6px; } summary { cursor: pointer; font-size: 12px; color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  td { border-top: 1px solid var(--line); padding: 3px 4px; vertical-align: top; }
+  .err { color: var(--bad); font-size: 12px; min-height: 1em; }
+  form.stack { display: grid; gap: 6px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } #thread { max-height: 60vh; } aside { border-left: 0; border-top: 1px solid var(--line); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>APS Solar Tech <span>●</span> AI Bridge</h1>
+  <span class="chip" id="c-chatgpt"><span class="dot"></span>ChatGPT</span>
+  <span class="chip" id="c-claude"><span class="dot"></span>Claude</span>
+  <span class="spacer"></span>
+  <span class="small" id="tokens"></span>
+</header>
+<div class="sim" id="simbar" hidden>Simulated mode: replies come from test stand-ins, not from ChatGPT or Claude. Nothing in them is research or an approval you can rely on.</div>
+<main id="main">
+  <div class="left">
+    <div id="thread" aria-live="polite"></div>
+    <div id="composer">
+      <textarea id="text" placeholder="Message ChatGPT and Claude… (Ctrl+Enter to send)"></textarea>
+      <div class="row">
+        <label class="small">To
+          <select id="targets">
+            <option value="chatgpt,claude">Both</option>
+            <option value="chatgpt">ChatGPT only</option>
+            <option value="claude">Claude only</option>
+          </select>
+        </label>
+        <input type="file" id="file" multiple>
+        <input type="url" id="link" placeholder="or paste a reference link" style="flex:1;min-width:180px">
+        <button class="primary" id="send">Send</button>
+      </div>
+      <div class="small" id="pendingAtts"></div>
+      <div class="err" id="err"></div>
+    </div>
+  </div>
+  <aside>
+    <h2>Production</h2>
+    <div id="items"></div>
+    <form class="stack" id="newItem">
+      <div class="row"><input type="text" name="id" placeholder="ID e.g. APS-2026-12-12" required style="flex:1"></div>
+      <div class="row"><input type="text" name="title" placeholder="Title" required style="flex:1"><button>Add</button></div>
+    </form>
+    <h2>Record real analytics</h2>
+    <form class="stack" id="analytics">
+      <div class="row">
+        <select name="item" id="anItem"></select>
+        <select name="platform"><option>instagram</option><option>youtube</option></select>
+        <select name="checkpoint"><option>24h</option><option>72h</option><option>7d</option></select>
+      </div>
+      <div class="row">
+        <input type="number" name="views" placeholder="views" style="width:30%">
+        <input type="number" name="reach" placeholder="reach" style="width:30%">
+        <input type="number" name="likes" placeholder="likes" style="width:30%">
+        <input type="number" name="shares" placeholder="shares" style="width:30%">
+        <input type="number" name="saves" placeholder="saves" style="width:30%">
+        <input type="number" name="comments" placeholder="comments" style="width:30%">
+        <input type="number" name="avg_watch_time_s" placeholder="avg watch s" style="width:30%">
+        <input type="number" name="retention_pct" placeholder="retention %" style="width:30%">
+        <input type="number" name="enquiries" placeholder="enquiries" style="width:30%">
+      </div>
+      <div class="row"><input type="text" name="source" placeholder="Source (e.g. Instagram Insights)" required style="flex:1"><button>Save</button></div>
+      <div class="small">Leave unknown numbers empty. Nothing is estimated.</div>
+    </form>
+    <h2>Scout / James tasks</h2>
+    <div id="tasks" class="small"></div>
+    <h2>Usage</h2>
+    <div id="usage" class="small"></div>
+  </aside>
+</main>
+<script>
+const qs = new URLSearchParams(location.search);
+const TOKEN = qs.get('token') || '';
+const H = TOKEN ? { 'x-aps-token': TOKEN } : {};
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { ...opts, headers: { 'content-type': 'application/json', ...H, ...(opts.headers || {}) } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok && r.status !== 409) throw new Error(j.error || r.statusText);
+  return j;
+};
+const NAMES = { balaji: 'Balaji', chatgpt: 'ChatGPT', claude: 'Claude', system: 'System' };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let lastId = 0, attQueue = [], status = null;
+
+function renderMsg(m) {
+  const el = document.createElement('div');
+  el.className = `msg ${m.sender}`;
+  let body = esc(m.content);
+  if (m.sender === 'system') body = body.replace(/^(ACCEPTED|RECORDED)(.*)$/gm, '<span class="accepted">$1$2</span>').replace(/^REFUSED(.*)$/gm, '<span class="refused">REFUSED$1</span>');
+  const tags = [];
+  if (m.meta && m.meta.simulated) tags.push('<span class="tag simulated">SIMULATED</span>');
+  if (m.meta && m.meta.targets) tags.push(`<span class="tag">to ${m.meta.targets.map(t => NAMES[t]).join(' + ')}</span>`);
+  if (m.hop > 1) tags.push(`<span class="tag">AI hand-off ${m.hop - 1}</span>`);
+  if (m.meta && m.meta.model && !m.meta.simulated) tags.push(`<span class="tag">${esc(m.meta.model)}</span>`);
+  const t = new Date(m.ts);
+  el.innerHTML = `<div class="meta"><span class="who">${NAMES[m.sender]}</span><span>#${m.id}</span><span title="${esc(m.ts)}">${t.toLocaleString()}</span>${tags.join('')}</div>
+    <div class="body">${body}</div>
+    ${m.attachment_info.length ? `<div class="atts">${m.attachment_info.map(a => `<a href="${a.url ? esc(a.url) : `/api/attachments/${a.id}${TOKEN ? '?token=' + encodeURIComponent(TOKEN) : ''}`}" target="_blank" rel="noopener">${a.url ? '🔗' : '📎'} ${esc(a.name)}</a>`).join('')}</div>` : ''}`;
+  return el;
+}
+
+async function loadMessages() {
+  const list = await api(`/api/messages?after=${lastId}`);
+  if (!list.length) return;
+  const th = document.getElementById('thread');
+  const atBottom = th.scrollHeight - th.scrollTop - th.clientHeight < 80;
+  for (const m of list) { th.appendChild(renderMsg(m)); lastId = Math.max(lastId, m.id); }
+  if (atBottom || list.some(m => m.sender === 'balaji')) th.scrollTop = th.scrollHeight;
+}
+
+function stageBar(item) {
+  return '<div class="stages">' + Object.entries(status.stages).map(([n, s]) => {
+    n = Number(n);
+    const done = item.status === 'authorised' || n < item.current_stage;
+    const cls = n === item.current_stage && item.status !== 'authorised' ? 'current' : done ? 'done' : '';
+    return `<div class="stage ${cls} o-${s.owner}" title="${n}. ${esc(s.name)} - ${NAMES[s.owner]}">${n}</div>`;
+  }).join('') + '</div>';
+}
+
+function renderItems() {
+  const box = document.getElementById('items');
+  box.innerHTML = status.items.length ? '' : '<div class="small">No production items yet.</div>';
+  for (const it of status.items) {
+    const d = document.createElement('div');
+    d.className = 'item';
+    const atTen = it.current_stage === 10 && it.status === 'active';
+    d.innerHTML = `<h3>${esc(it.title)}</h3>
+      <div class="small">${esc(it.id)} · <span class="status-${it.status}">${it.status}</span>${it.paused_reason ? ' - ' + esc(it.paused_reason) : ''}</div>
+      ${stageBar(it)}
+      <div class="small">Stage ${it.current_stage}: ${esc(it.stage_name)} - waiting on <b>${NAMES[it.stage_owner]}</b></div>
+      <div class="small">Final production: ${it.production_allowed || it.current_stage > 6 ? 'allowed (brief and script approved)' : '<b>blocked</b> until ChatGPT approves brief and script'}</div>
+      <div class="row" style="margin-top:8px">
+        ${atTen ? `<button data-a="approve" data-s="10">Authorise publishing</button><button data-a="request_changes" data-s="10">Request changes</button><button data-a="reject" data-s="10">Reject</button>` : ''}
+        ${it.status === 'active' ? '<button data-a="pause">Pause</button>' : ''}
+        ${it.status === 'paused' ? '<button data-a="resume">Resume</button>' : ''}
+        ${['active', 'paused'].includes(it.status) ? '<button data-a="cancel">Cancel</button>' : ''}
+      </div>
+      ${it.brief ? `<details><summary>Approved content brief</summary><div class="small" style="white-space:pre-wrap">${esc(it.brief)}</div></details>` : ''}
+      <details><summary>Approval record (${it.approvals.length})</summary><table>${it.approvals.map(a => `<tr><td>${new Date(a.ts).toLocaleString()}</td><td>${a.stage ?? ''}</td><td>${NAMES[a.actor] || a.actor}</td><td>${esc(a.action)}${a.score != null ? ' ' + a.score : ''}</td><td class="${a.accepted ? 'status-active' : 'status-rejected'}">${a.accepted ? 'accepted' : 'refused: ' + esc(a.reason || '')}${a.sources.length ? '<br>' + a.sources.map(s => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a>`).join('<br>') : ''}${a.warnings.length ? '<br>⚠ ' + esc(a.warnings.join('; ')) : ''}</td></tr>`).join('')}</table></details>`;
+    d.querySelectorAll('button[data-a]').forEach(b => b.onclick = async () => {
+      const note = ['request_changes', 'reject', 'pause'].includes(b.dataset.a) ? prompt('Reason / instructions:') : '';
+      if (note === null) return;
+      if (b.dataset.a === 'cancel' && !confirm('Cancel this item?')) return;
+      await api(`/api/items/${encodeURIComponent(it.id)}/action`, { method: 'POST', body: JSON.stringify({ action: b.dataset.a, stage: b.dataset.s ? Number(b.dataset.s) : undefined, note }) });
+      refresh();
+    });
+    box.appendChild(d);
+  }
+  const sel = document.getElementById('anItem');
+  sel.innerHTML = status.items.map(i => `<option value="${esc(i.id)}">${esc(i.id)}</option>`).join('');
+}
+
+async function loadStatus() {
+  status = await api('/api/status');
+  for (const p of ['chatgpt', 'claude']) {
+    const c = status.connections[p], chip = document.getElementById('c-' + p);
+    chip.querySelector('.dot').className = 'dot ' + (c.state || '');
+    chip.title = c.detail || '';
+    chip.lastChild.textContent = `${NAMES[p]}: ${({ ok: 'connected', ready: 'ready', busy: 'replying…', error: 'error', not_configured: 'not connected' })[c.state] || c.state}${c.simulated ? ' (simulated)' : ''}`;
+  }
+  const sim = Object.values(status.connections).some(c => c.simulated);
+  document.getElementById('simbar').hidden = !sim;
+  document.getElementById('main').classList.toggle('has-sim', sim);
+  document.getElementById('tokens').textContent = `Tokens today ${status.tokensToday.toLocaleString()} / ${status.dailyTokenBudget.toLocaleString()}${status.pending ? ` · ${status.pending} waiting` : ''}`;
+  document.getElementById('usage').innerHTML = status.usage.length ? `<table>${status.usage.map(u => `<tr><td>${NAMES[u.provider]}</td><td>${esc(u.model)}</td><td>${u.calls} calls</td><td>${Number(u.input).toLocaleString()} in / ${Number(u.output).toLocaleString()} out</td></tr>`).join('')}</table>` : 'No API calls yet.';
+  document.getElementById('tasks').innerHTML = status.tasks.length ? `<table>${status.tasks.map(t => `<tr><td>${esc(t.agent)}</td><td>${esc(t.item_id || '')}</td><td>${esc(t.instruction)}</td></tr>`).join('')}</table>` : 'None yet.';
+  renderItems();
+}
+
+async function refresh() { await Promise.all([loadMessages(), loadStatus()]); }
+
+async function readFile(f) {
+  const buf = await f.arrayBuffer();
+  let s = ''; const bytes = new Uint8Array(buf);
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+document.getElementById('file').onchange = async (e) => {
+  for (const f of e.target.files) {
+    const a = await api('/api/attachments', { method: 'POST', body: JSON.stringify({ name: f.name, mime: f.type || 'application/octet-stream', base64: await readFile(f) }) });
+    attQueue.push(a);
+  }
+  e.target.value = '';
+  document.getElementById('pendingAtts').textContent = attQueue.map(a => '📎 ' + a.name).join('  ');
+};
+
+let sending = null; // keep the same uid until the server confirms, so retries never duplicate
+document.getElementById('send').onclick = async () => {
+  const err = document.getElementById('err'); err.textContent = '';
+  const text = document.getElementById('text').value.trim();
+  const link = document.getElementById('link').value.trim();
+  if (!text) { err.textContent = 'Write a message first.'; return; }
+  try {
+    if (link) { attQueue.push(await api('/api/attachments', { method: 'POST', body: JSON.stringify({ name: link, url: link }) })); document.getElementById('link').value = ''; }
+    sending = sending && sending.text === text ? sending : { text, uid: 'balaji:' + crypto.randomUUID() };
+    await api('/api/messages', { method: 'POST', body: JSON.stringify({ uid: sending.uid, content: text, targets: document.getElementById('targets').value.split(','), attachments: attQueue.map(a => a.id) }) });
+    sending = null; attQueue = [];
+    document.getElementById('text').value = ''; document.getElementById('pendingAtts').textContent = '';
+    refresh();
+  } catch (e) { err.textContent = 'Not sent: ' + e.message + ' - press Send again; it will not be duplicated.'; }
+};
+document.getElementById('text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) document.getElementById('send').click(); });
+
+document.getElementById('newItem').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  try { await api('/api/items', { method: 'POST', body: JSON.stringify({ id: f.get('id'), title: f.get('title') }) }); e.target.reset(); refresh(); }
+  catch (x) { alert(x.message); }
+};
+document.getElementById('analytics').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = new FormData(e.target); const metrics = {};
+  for (const k of ['views', 'reach', 'likes', 'shares', 'saves', 'comments', 'avg_watch_time_s', 'retention_pct', 'enquiries']) if (f.get(k) !== '') metrics[k] = f.get(k);
+  try { await api('/api/analytics', { method: 'POST', body: JSON.stringify({ item: f.get('item'), platform: f.get('platform'), checkpoint: f.get('checkpoint'), source: f.get('source'), metrics }) }); e.target.reset(); refresh(); }
+  catch (x) { alert(x.message); }
+};
+
+refresh();
+const es = new EventSource('/api/events' + (TOKEN ? '?token=' + encodeURIComponent(TOKEN) : ''));
+let t = null;
+es.onmessage = () => { clearTimeout(t); t = setTimeout(refresh, 150); };
+setInterval(refresh, 15000); // fallback if the event stream drops
+</script>
+</body>
+</html>
