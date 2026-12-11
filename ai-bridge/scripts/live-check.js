@@ -1,13 +1,13 @@
 'use strict';
 // Sends one tiny real request to each configured assistant and reports the
 // result. Costs a few hundred tokens per provider. Run: npm run check:live
-const { loadDotEnv } = require('../src/server');
-const { openaiAdapter, anthropicAdapter } = require('../src/adapters');
+const { loadDotEnv, openaiFor } = require('../src/server');
+const { anthropicAdapter } = require('../src/adapters');
 
 (async () => {
   loadDotEnv();
   let failed = 0;
-  for (const a of [openaiAdapter(), anthropicAdapter()]) {
+  for (const a of [openaiFor(), anthropicAdapter()]) {
     if (!a.configured) { console.log(`${a.label}: NOT CONFIGURED (missing ${a.missing.join(', ')})`); failed++; continue; }
     const t = Date.now();
     try {

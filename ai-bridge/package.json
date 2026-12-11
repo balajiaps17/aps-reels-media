@@ -13,7 +13,8 @@
     "demo": "APS_MOCK=1 node --disable-warning=ExperimentalWarning src/server.js",
     "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.js",
     "check:live": "node --disable-warning=ExperimentalWarning scripts/live-check.js",
-    "verify:real": "node --disable-warning=ExperimentalWarning scripts/verify-real.js"
+    "verify:real": "node --disable-warning=ExperimentalWarning scripts/verify-real.js",
+    "chatgpt:signin": "node --disable-warning=ExperimentalWarning scripts/chatgpt-signin.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0"

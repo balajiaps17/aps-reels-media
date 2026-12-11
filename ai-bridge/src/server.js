@@ -9,7 +9,8 @@ const crypto = require('node:crypto');
 const { open } = require('./db');
 const { Bridge } = require('./bridge');
 const wf = require('./workflow');
-const { openaiAdapter, anthropicAdapter, mockAdapter, defaultMockHandler } = require('./adapters');
+const { openaiAdapter, chatgptPlanAdapter, anthropicAdapter, mockAdapter, defaultMockHandler } = require('./adapters');
+const { PlanStore } = require('./chatgpt-plan');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -21,12 +22,21 @@ function loadDotEnv(file = path.join(ROOT, '.env')) {
   }
 }
 
+// ChatGPT goes through Balaji's ChatGPT plan (Sign in with ChatGPT) by
+// default; prepaid API credit is used only if APS_OPENAI_AUTH=api-key.
+function planStore(env = process.env) {
+  return new PlanStore({ dir: env.APS_SECRETS_DIR || path.join(ROOT, 'secrets'), mode: env.APS_SECRET_DPAPI === '0' ? 'plain' : undefined });
+}
+function openaiFor(env = process.env) {
+  return env.APS_OPENAI_AUTH === 'api-key' ? openaiAdapter(env) : chatgptPlanAdapter(env, planStore(env));
+}
+
 function buildBridge(env = process.env, overrides = {}) {
   const dataDir = env.APS_DATA_DIR || path.join(ROOT, 'data');
   const db = open(env.APS_DB || path.join(dataDir, 'aps.db'));
   const adapters = overrides.adapters || (env.APS_MOCK === '1'
     ? { chatgpt: mockAdapter('chatgpt', defaultMockHandler('chatgpt')), claude: mockAdapter('claude', defaultMockHandler('claude')) }
-    : { chatgpt: openaiAdapter(env), claude: anthropicAdapter(env) });
+    : { chatgpt: openaiFor(env), claude: anthropicAdapter(env) });
   const config = {};
   if (env.APS_MAX_HOPS) config.maxHops = Number(env.APS_MAX_HOPS);
   if (env.APS_DAILY_TOKEN_BUDGET) config.dailyTokenBudget = Number(env.APS_DAILY_TOKEN_BUDGET);
@@ -150,4 +160,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createServer, buildBridge, loadDotEnv };
+module.exports = { createServer, buildBridge, loadDotEnv, openaiFor, planStore };

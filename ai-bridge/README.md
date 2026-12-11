@@ -45,6 +45,24 @@ npm start
 
 To try it without keys or cost, `npm run demo` runs with stand-ins that are clearly marked SIMULATED and say nothing factual.
 
+## ChatGPT through your ChatGPT plan (no prepaid API credit)
+
+By default ChatGPT runs on Balaji's ChatGPT plan through OpenAI's official **Sign in with ChatGPT** subscription sharing (plan usage is open to personal projects that run locally; the plan must be Plus or Pro). Run once:
+
+```bash
+npm run chatgpt:signin
+```
+
+It opens OpenAI's sign-in page; you sign in and approve plan usage yourself. The app receives an authorization code on `127.0.0.1` (PKCE, no client secret, no API key), verifies the ID token against OpenAI's published keys, checks the `chatgpt.tokens.use.direct` permission and stores the tokens encrypted (DPAPI on Windows) in `secrets/`. It never reads browser cookies or your ChatGPT chats. Then pick a model from the list it prints: `npm run chatgpt:signin -- --set-model <slug>`.
+
+- Requests count toward your ChatGPT plan's usage. When OpenAI reports the plan or app limit is reached (`subscription_sharing_usage_limit_exceeded`), the bridge stops calling ChatGPT and pauses ChatGPT stages; nothing switches to a paid option. Restart the bridge after checking ChatGPT Settings > Usage.
+- If the account is not eligible (`subscription_sharing_user_not_eligible`), ChatGPT stays disconnected and says why.
+- If web search is not offered through plan sharing, ChatGPT still answers, but marks the reply as having no live research, and it cannot pass the source gates.
+- To use prepaid API credit instead, set `APS_OPENAI_AUTH=api-key` with `OPENAI_API_KEY`.
+- Disconnect any time in ChatGPT Settings > Security and login.
+
+Claude uses the Anthropic API key. If the Console organisation runs out of credit, the bridge stops calling Claude instead of retrying.
+
 ## Live web research (ChatGPT)
 
 ChatGPT calls go through OpenAI's Responses API with the hosted `web_search` tool (location set to Tamil Nadu, India), so government fact checks rest on pages it actually retrieved in that reply. Each ChatGPT reply ends with "Web search: N searches run. Sources retrieved in this reply:" and the URLs. At stages 2 and 3 every cited source must be one of those retrieved pages; a source from memory is refused, and a real ChatGPT reply with no web search cannot pass a source gate. Web search calls are billed by OpenAI as a tool call on top of tokens. `APS_OPENAI_WEB_SEARCH=0` turns it off (and with it the ability to pass the source gates).
@@ -100,7 +118,9 @@ The "Record real analytics" form stores numbers you read from Instagram Insights
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENAI_API_KEY`, `APS_OPENAI_MODEL` | none | ChatGPT via OpenAI API |
+| `APS_OPENAI_AUTH` | `chatgpt-plan` | `api-key` to use prepaid OpenAI API credit instead of the ChatGPT plan |
+| `APS_CHATGPT_PLAN_MODEL` | model chosen at sign-in | ChatGPT model on the plan |
+| `OPENAI_API_KEY`, `APS_OPENAI_MODEL` | none | ChatGPT via OpenAI API (only with `APS_OPENAI_AUTH=api-key`) |
 | `ANTHROPIC_API_KEY` | none | Claude via Anthropic API |
 | `APS_CLAUDE_MODEL` | `claude-opus-5-5` | Claude model |
 | `APS_CLAUDE_EFFORT` | `medium` | `low` / `medium` / `high`: lower is cheaper |
@@ -120,4 +140,4 @@ The "Record real analytics" form stores numbers you read from Instagram Insights
 npm test
 ```
 
-20 tests, using scripted stand-ins and a fake fetch (no API calls): the Murugan Anna midday solar shutdown reel taken through all 10 stages, hop limit, duplicate ids, repeated replies, ChatGPT outage pausing a gate, missing keys, token budget, stage rules, correction-cycle limit, analytics rules, restart persistence through the real server, crash recovery, the access token, Responses/web-search parsing, retrieved-source gate checks, and project knowledge.
+26 tests, using scripted stand-ins and a fake fetch (no API calls): the Murugan Anna midday solar shutdown reel taken through all 10 stages, hop limit, duplicate ids, repeated replies, ChatGPT outage pausing a gate, missing keys, token budget, stage rules, correction-cycle limit, analytics rules, restart persistence through the real server, crash recovery, the access token, Responses/web-search parsing, retrieved-source gate checks, project knowledge, and the ChatGPT plan adapter (streaming, usage-limit stop, eligibility, unsupported web search, token refresh).
