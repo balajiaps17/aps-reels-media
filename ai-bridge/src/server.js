@@ -32,6 +32,8 @@ function buildBridge(env = process.env, overrides = {}) {
   if (env.APS_DAILY_TOKEN_BUDGET) config.dailyTokenBudget = Number(env.APS_DAILY_TOKEN_BUDGET);
   if (env.APS_CONTEXT_MESSAGES) config.contextMessages = Number(env.APS_CONTEXT_MESSAGES);
   if (env.APS_RETRY_DELAY_MS) config.retryDelayMs = Number(env.APS_RETRY_DELAY_MS);
+  config.knowledgeDir = env.APS_KNOWLEDGE_DIR || path.join(ROOT, 'knowledge');
+  if (env.APS_KNOWLEDGE_CHARS) config.knowledgeChars = Number(env.APS_KNOWLEDGE_CHARS);
   return new Bridge({ db, adapters, config: { ...config, ...overrides.config }, attachmentDir: path.join(dataDir, 'attachments') });
 }
 

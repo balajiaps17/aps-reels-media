@@ -5,12 +5,15 @@
   "description": "APS Solar Tech unified ChatGPT + Claude conversation with enforced editorial approval gates",
   "type": "commonjs",
   "main": "src/server.js",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",
     "demo": "APS_MOCK=1 node --disable-warning=ExperimentalWarning src/server.js",
     "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/*.test.js",
-    "check:live": "node --disable-warning=ExperimentalWarning scripts/live-check.js"
+    "check:live": "node --disable-warning=ExperimentalWarning scripts/live-check.js",
+    "verify:real": "node --disable-warning=ExperimentalWarning scripts/verify-real.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0"

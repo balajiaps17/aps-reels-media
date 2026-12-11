@@ -45,6 +45,20 @@ npm start
 
 To try it without keys or cost, `npm run demo` runs with stand-ins that are clearly marked SIMULATED and say nothing factual.
 
+## Live web research (ChatGPT)
+
+ChatGPT calls go through OpenAI's Responses API with the hosted `web_search` tool (location set to Tamil Nadu, India), so government fact checks rest on pages it actually retrieved in that reply. Each ChatGPT reply ends with "Web search: N searches run. Sources retrieved in this reply:" and the URLs. At stages 2 and 3 every cited source must be one of those retrieved pages; a source from memory is refused, and a real ChatGPT reply with no web search cannot pass a source gate. Web search calls are billed by OpenAI as a tool call on top of tokens. `APS_OPENAI_WEB_SEARCH=0` turns it off (and with it the ability to pass the source gates).
+
+## Project knowledge
+
+Put `.md` or `.txt` files in `knowledge/` (git-ignored): project instructions, reel rules, the list of published topics. They are sent with every request to both assistants, capped at `APS_KNOWLEDGE_CHARS` (default 12,000 characters, about 3-4k tokens per call).
+
+## Real verification
+
+`npm run verify:real` runs live checks against both APIs in a separate throw-away database (`data-verify/`): ChatGPT to Claude and Claude to ChatGPT hand-offs, a live web search that retrieves a government page (and opens it from this computer), the approval gates with the real assistants, a text attachment, and the daily token cap. It costs real tokens (roughly 30-60k) plus a few web-search calls.
+
+On Windows, `setup-keys.ps1` stores the keys encrypted with Windows DPAPI and `start-bridge.ps1` (`-Check` for the live check) runs the app with them, so no plain-text `.env` is needed.
+
 ## How it works
 
 - **Send to Both, ChatGPT only, or Claude only.** Each assistant gets its role prompt, the production status of every reel, the last 12 messages (long messages trimmed) and the text of any attached text files. It does not resend the whole history, to keep cost down.
@@ -97,6 +111,8 @@ The "Record real analytics" form stores numbers you read from Instagram Insights
 | `APS_MAX_CORRECTION_CYCLES` | 3 | before pausing for Balaji |
 | `APS_PORT`, `APS_HOST`, `APS_ACCESS_TOKEN` | 8787, 127.0.0.1, none | server |
 | `APS_DATA_DIR` | `./data` | where the database and attachments live |
+| `APS_OPENAI_WEB_SEARCH` | on | `0` turns off ChatGPT's live web search |
+| `APS_KNOWLEDGE_DIR`, `APS_KNOWLEDGE_CHARS` | `./knowledge`, 12000 | project knowledge sent with every request |
 
 ## Tests
 
@@ -104,4 +120,4 @@ The "Record real analytics" form stores numbers you read from Instagram Insights
 npm test
 ```
 
-15 tests, using scripted stand-ins (no API calls): the Murugan Anna midday solar shutdown reel taken through all 10 stages, hop limit, duplicate ids, repeated replies, ChatGPT outage pausing a gate, missing keys, token budget, stage rules, correction-cycle limit, analytics rules, restart persistence through the real server, crash recovery, and the access token.
+20 tests, using scripted stand-ins and a fake fetch (no API calls): the Murugan Anna midday solar shutdown reel taken through all 10 stages, hop limit, duplicate ids, repeated replies, ChatGPT outage pausing a gate, missing keys, token budget, stage rules, correction-cycle limit, analytics rules, restart persistence through the real server, crash recovery, the access token, Responses/web-search parsing, retrieved-source gate checks, and project knowledge.

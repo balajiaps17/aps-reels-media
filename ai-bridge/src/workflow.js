@@ -32,6 +32,15 @@ const PRIMARY_DOMAINS = [
 
 const MAX_CORRECTION_CYCLES = Number(process.env.APS_MAX_CORRECTION_CYCLES || 3);
 
+// Compare URLs by host and path only (no scheme, www, query, fragment or
+// trailing slash), so tracking parameters do not break a match.
+function urlKey(url) {
+  try {
+    const u = new URL(url);
+    return u.hostname.toLowerCase().replace(/^www\./, '') + decodeURIComponent(u.pathname).replace(/\/+$/, '');
+  } catch { return String(url); }
+}
+
 function isPrimary(url) {
   try {
     const host = new URL(url).hostname.toLowerCase();
@@ -145,6 +154,13 @@ function apply(db, p) {
       const bad = sources.filter(s => !s || typeof s.url !== 'string' || !/^https?:\/\//.test(s.url));
       if (bad.length) return refuse('every source needs an http(s) url');
       if (!sources.some(s => isPrimary(s.url))) warnings.push('none of the sources is on a recognised government/primary domain');
+      // When the reply came with a record of what web search retrieved, every
+      // cited source must be among those pages: no citing from memory.
+      if (Array.isArray(p.retrieved)) {
+        const got = new Set(p.retrieved.map(r => urlKey(r.url)));
+        const missing = sources.filter(s => !got.has(urlKey(s.url))).map(s => s.url);
+        if (missing.length) return refuse(`stage ${stage} sources must be pages retrieved by web search in this same reply; not retrieved: ${missing.join(', ')}`);
+      }
     }
     if (def.needBrief) {
       if (!p.brief || String(p.brief).trim().length < 20) return refuse('stage 3 approval must include the content brief (hook, retention plan, key facts)');

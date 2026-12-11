@@ -27,6 +27,8 @@ const DEFAULTS = {
   maxAttempts: 3,
   retryDelayMs: 2000,
   dedupeWindow: 20,
+  knowledgeDir: null,      // folder of .md/.txt files sent with every request (project instructions, rules, history)
+  knowledgeChars: 12000,   // cap on knowledge text per request, to control cost
 };
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -282,8 +284,17 @@ class Bridge {
     this.db.prepare('INSERT INTO usage (ts, provider, model, input_tokens, output_tokens, message_uid) VALUES (?,?,?,?,?,?)')
       .run(now(), target, result.model, result.usage.input, result.usage.output, msg.uid);
 
-    const text = String(result.text || '').trim();
+    let text = String(result.text || '').trim();
     const replyUid = `${target}:re:${msg.uid}`;
+    // Live web research: a real ChatGPT reply without web search has retrieved
+    // nothing, so its gate sources cannot be verified (empty list, not "unknown").
+    const retrieved = Array.isArray(result.retrieved) ? result.retrieved
+      : (target === 'chatgpt' && !adapter.simulated ? [] : undefined);
+    if (text && text !== 'NO_REPLY' && Array.isArray(result.retrieved)) {
+      const list = result.retrieved.slice(0, 15).map(r => `- ${r.title ? r.title + ' - ' : ''}${r.url}`).join('\n');
+      text += `\n\n---\nWeb search: ${result.searches || 0} search${result.searches === 1 ? '' : 'es'} run.` +
+        (list ? ` Sources retrieved in this reply:\n${list}` : ' No sources were retrieved in this reply.');
+    }
     if (!text || text === 'NO_REPLY') {
       this.setDelivery(msg.uid, target, { status: 'done', error: 'no reply' });
       return true;
@@ -302,11 +313,11 @@ class Bridge {
     const hop = msg.sender === 'balaji' ? 1 : msg.hop + 1;
     const { message: reply } = this.insertMessage({
       uid: replyUid, thread: msg.thread, sender: target, content: text, parent_uid: msg.uid, hop,
-      meta: { model: result.model, usage: result.usage, simulated: !!adapter.simulated },
+      meta: { model: result.model, usage: result.usage, simulated: !!adapter.simulated, ...(retrieved ? { retrieved, searches: result.searches || 0 } : {}) },
     });
     this.setDelivery(msg.uid, target, { status: 'done', reply_uid: reply.uid });
 
-    this.applyActions(target, reply);
+    this.applyActions(target, reply, retrieved);
 
     // Loop guard 2: hop limit for AI-to-AI handoffs.
     const other = OTHER[target];
@@ -327,14 +338,14 @@ class Bridge {
     }
   }
 
-  applyActions(actor, reply) {
+  applyActions(actor, reply, retrieved) {
     const lines = [];
     const acts = parseBlocks(reply.content, 'aps-action');
     lines.push(...acts.errors.map(e => `REFUSED: ${e}`));
     for (const a of acts.items) {
       const res = wf.apply(this.db, {
         item: a.item, stage: a.stage, action: a.action, note: a.note, score: a.score,
-        sources: a.sources, brief: a.brief, actor, message_uid: reply.uid,
+        sources: a.sources, brief: a.brief, actor, message_uid: reply.uid, retrieved,
       });
       lines.push(res.ok
         ? `ACCEPTED: ${NAMES[actor]} ${a.action} on ${a.item} stage ${a.stage}. Now at stage ${res.item.current_stage} (${wf.STAGES[res.item.current_stage].name}), status ${res.item.status}.${res.warnings?.length ? ` Warning: ${res.warnings.join('; ')}` : ''}`
@@ -395,11 +406,27 @@ class Bridge {
       return `[#${m.id} ${m.ts.slice(0, 16).replace('T', ' ')}Z ${NAMES[m.sender]}]${att}\n${c}`;
     }).join('\n\n');
 
-    const prompt = `PRODUCTION STATUS\n${status}\n\n` +
+    const knowledge = this.knowledgeText();
+    const prompt = (knowledge ? `PROJECT KNOWLEDGE (imported from Balaji's existing APS Solar Tech project; follow it)\n${knowledge}\n\n` : '') +
+      `PRODUCTION STATUS\n${status}\n\n` +
       (attText ? `ATTACHMENTS AND REFERENCES\n${attText}\n\n` : '') +
       `CONVERSATION (latest ${window.length} of ${total} messages${total > window.length ? '; older ones omitted' : ''})\n${convo}\n\n` +
       `Reply to message #${msg.id} from ${NAMES[msg.sender]}, as ${NAMES[target]}.`;
     return { system: systemFor(target), prompt, lastMessage: msg, target };
+  }
+
+  knowledgeText() {
+    const dir = this.cfg.knowledgeDir;
+    if (!dir || !fs.existsSync(dir)) return '';
+    const files = fs.readdirSync(dir).filter(f => /\.(md|txt)$/i.test(f)).sort();
+    let out = '';
+    for (const f of files) {
+      out += `=== ${f} ===\n${fs.readFileSync(path.join(dir, f), 'utf8').replace(/^\uFEFF/, '').trim()}\n\n`;
+    }
+    out = out.trim();
+    return out.length > this.cfg.knowledgeChars
+      ? out.slice(0, this.cfg.knowledgeChars) + `\n[... ${out.length - this.cfg.knowledgeChars} more characters of project knowledge not sent; raise APS_KNOWLEDGE_CHARS to include them]`
+      : out;
   }
 
   // ---------- status for the UI ----------

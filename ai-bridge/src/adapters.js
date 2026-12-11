@@ -16,51 +16,105 @@ class AdapterError extends Error {
 }
 
 // ---- ChatGPT (OpenAI API) -------------------------------------------------
-// Uses the Chat Completions REST endpoint. This is an API conversation, not
-// the ChatGPT app: OpenAI offers no API that reads or writes the chats in
-// chatgpt.com, so those cannot be synchronised.
+// By default ChatGPT uses the Responses API with OpenAI's hosted web_search
+// tool, so fact checks rest on pages it actually retrieved, not only model
+// memory. The reply carries `retrieved` (URLs from the search results and the
+// answer's url_citation annotations) and `searches` (number of searches run);
+// the approval gates use them to check cited sources. APS_OPENAI_WEB_SEARCH=0
+// switches back to plain Chat Completions (no web access).
+// This is an API conversation, not the ChatGPT app: OpenAI offers no API that
+// reads or writes the chats in chatgpt.com, so those cannot be synchronised.
 function openaiAdapter(env = process.env) {
   const key = env.OPENAI_API_KEY;
   const model = env.APS_OPENAI_MODEL;
   const base = (env.APS_OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
   const maxTokens = Number(env.APS_OPENAI_MAX_TOKENS || 4000);
+  const webSearch = env.APS_OPENAI_WEB_SEARCH !== '0';
+  const call = async (path, body) => {
+    let res;
+    try {
+      res = await fetch(`${base}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(Number(env.APS_TIMEOUT_MS || 180000)),
+      });
+    } catch (e) {
+      throw new AdapterError(`cannot reach OpenAI: ${e.message}`, { transient: true });
+    }
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = json?.error?.message || res.statusText;
+      throw new AdapterError(`OpenAI ${res.status}: ${msg}`, { transient: res.status === 429 || res.status >= 500, status: res.status });
+    }
+    return json;
+  };
   return {
     provider: 'chatgpt',
-    label: 'ChatGPT (OpenAI API)',
+    label: webSearch ? 'ChatGPT (OpenAI API + web search)' : 'ChatGPT (OpenAI API)',
     model: model || '(set APS_OPENAI_MODEL)',
+    webSearch,
     configured: !!(key && model),
     missing: [!key && 'OPENAI_API_KEY', !model && 'APS_OPENAI_MODEL'].filter(Boolean),
     async send({ system, prompt }) {
       if (!key || !model) throw new AdapterError('ChatGPT is not configured (needs OPENAI_API_KEY and APS_OPENAI_MODEL)');
-      let res;
-      try {
-        res = await fetch(`${base}/chat/completions`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-          body: JSON.stringify({
-            model,
-            max_completion_tokens: maxTokens,
-            messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
-          }),
-          signal: AbortSignal.timeout(Number(env.APS_TIMEOUT_MS || 180000)),
+      if (!webSearch) {
+        const body = await call('/chat/completions', {
+          model,
+          max_completion_tokens: maxTokens,
+          messages: [{ role: 'system', content: system }, { role: 'user', content: prompt }],
         });
-      } catch (e) {
-        throw new AdapterError(`cannot reach OpenAI: ${e.message}`, { transient: true });
+        const choice = body.choices?.[0];
+        if (choice?.message?.refusal) throw new AdapterError(`ChatGPT declined: ${choice.message.refusal}`);
+        return {
+          text: choice?.message?.content || '',
+          model: body.model || model,
+          usage: { input: body.usage?.prompt_tokens || 0, output: body.usage?.completion_tokens || 0 },
+        };
       }
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg = body?.error?.message || res.statusText;
-        throw new AdapterError(`OpenAI ${res.status}: ${msg}`, { transient: res.status === 429 || res.status >= 500, status: res.status });
-      }
-      const choice = body.choices?.[0];
-      const text = choice?.message?.content || '';
-      if (choice?.message?.refusal) throw new AdapterError(`ChatGPT declined: ${choice.message.refusal}`);
-      return {
-        text,
-        model: body.model || model,
-        usage: { input: body.usage?.prompt_tokens || 0, output: body.usage?.completion_tokens || 0 },
-      };
+      const body = await call('/responses', {
+        model,
+        instructions: system,
+        input: prompt,
+        max_output_tokens: maxTokens,
+        tools: [{ type: 'web_search', user_location: { type: 'approximate', country: 'IN', region: 'Tamil Nadu' } }],
+        tool_choice: 'auto',
+        include: ['web_search_call.action.sources'],
+      });
+      return parseResponses(body, model);
     },
+  };
+}
+
+// Responses API output -> { text, model, usage, retrieved, searches }.
+function parseResponses(body, model) {
+  const out = Array.isArray(body.output) ? body.output : [];
+  const texts = [];
+  const retrieved = new Map();
+  let searches = 0;
+  for (const item of out) {
+    if (item.type === 'web_search_call') {
+      searches++;
+      for (const s of item.action?.sources || []) if (s?.url) retrieved.set(s.url, s.title || '');
+    }
+    if (item.type === 'message') {
+      for (const c of item.content || []) {
+        if (c.type === 'refusal') throw new AdapterError(`ChatGPT declined: ${c.refusal}`);
+        if (c.type !== 'output_text') continue;
+        texts.push(c.text || '');
+        for (const a of c.annotations || []) if (a.type === 'url_citation' && a.url) retrieved.set(a.url, a.title || retrieved.get(a.url) || '');
+      }
+    }
+  }
+  if (body.status === 'incomplete' && !texts.join('').trim()) {
+    throw new AdapterError(`ChatGPT reply incomplete (${body.incomplete_details?.reason || 'unknown reason'})`, { transient: true });
+  }
+  return {
+    text: texts.join('\n').trim(),
+    model: body.model || model,
+    usage: { input: body.usage?.input_tokens || 0, output: body.usage?.output_tokens || 0 },
+    retrieved: [...retrieved].map(([url, title]) => ({ url, title })),
+    searches,
   };
 }
 
@@ -135,8 +189,10 @@ function mockAdapter(provider, handler) {
     calls: [],
     async send(ctx) {
       this.calls.push(ctx);
-      const text = await handler(ctx, this.calls.length);
-      return { text, model: 'simulated', usage: { input: Math.ceil((ctx.system.length + ctx.prompt.length) / 4), output: Math.ceil(String(text).length / 4) } };
+      const r = await handler(ctx, this.calls.length);
+      const text = r && typeof r === 'object' ? r.text : r;
+      const extra = r && typeof r === 'object' ? { retrieved: r.retrieved, searches: r.searches } : {};
+      return { text, model: 'simulated', usage: { input: Math.ceil((ctx.system.length + ctx.prompt.length) / 4), output: Math.ceil(String(text).length / 4) }, ...extra };
     },
   };
 }
@@ -149,4 +205,4 @@ function defaultMockHandler(provider) {
   };
 }
 
-module.exports = { openaiAdapter, anthropicAdapter, mockAdapter, defaultMockHandler, AdapterError };
+module.exports = { openaiAdapter, anthropicAdapter, mockAdapter, defaultMockHandler, AdapterError, parseResponses };
