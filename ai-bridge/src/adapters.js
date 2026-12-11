@@ -132,12 +132,17 @@ const PLAN_RETRY = new Set(['subscription_sharing_usage_unavailable', 'subscript
 
 async function readSSE(res) {
   // Returns the terminal event: { type, response, error }.
+  // With hosted tools (web search) the plan stream's response.completed can
+  // carry an empty `output`; the items then arrive only as
+  // response.output_item.done events, so they are collected and used instead.
   let buf = '';
   let last = null;
+  const items = [];
   const handle = (block) => {
     const data = block.split(/\r?\n/).filter(l => l.startsWith('data:')).map(l => l.slice(5).trimStart()).join('\n');
     if (!data || data === '[DONE]') return;
     let ev; try { ev = JSON.parse(data); } catch { return; }
+    if (ev.type === 'response.output_item.done' && ev.item) items.push({ i: Number.isInteger(ev.output_index) ? ev.output_index : items.length, item: ev.item });
     if (['response.completed', 'response.failed', 'response.incomplete', 'error'].includes(ev.type)) last = ev;
   };
   const dec = new TextDecoder();
@@ -147,6 +152,9 @@ async function readSSE(res) {
     while ((i = buf.search(/\r?\n\r?\n/)) >= 0) { handle(buf.slice(0, i)); buf = buf.slice(buf.slice(i).match(/^\r?\n\r?\n/)[0].length + i); }
   }
   if (buf.trim()) handle(buf);
+  if (last?.response && !(Array.isArray(last.response.output) && last.response.output.length) && items.length) {
+    last.response.output = items.sort((x, y) => x.i - y.i).map(x => x.item);
+  }
   return last;
 }
 

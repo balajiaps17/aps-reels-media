@@ -103,3 +103,16 @@ test('not signed in: ChatGPT is shown as not connected, nothing is called', asyn
   assert.equal(a.configured, false);
   assert.match(a.missing.join(' '), /Sign in with ChatGPT/);
 });
+
+test('web search stream with an empty completed.output uses the streamed output items', async () => {
+  const items = COMPLETED.response.output;
+  const { adapter } = setup(async () => sse([
+    { type: 'response.output_item.done', output_index: 1, item: items[1] },
+    { type: 'response.output_item.done', output_index: 0, item: items[0] },
+    { type: 'response.completed', response: { ...COMPLETED.response, output: [] } },
+  ]));
+  const r = await adapter.send({ system: 's', prompt: 'p' });
+  assert.equal(r.text, 'Verified.');
+  assert.equal(r.searches, 1);
+  assert.deepEqual(r.retrieved.map(x => x.url), ['https://www.tnerc.gov.in/tariff']);
+});

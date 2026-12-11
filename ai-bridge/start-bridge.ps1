@@ -15,7 +15,9 @@ function Plain($enc) {
   $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
   try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }
 }
-$env:OPENAI_API_KEY = Plain $s.openai
+# ChatGPT runs on the ChatGPT plan (Sign in with ChatGPT). The prepaid OpenAI
+# API key is loaded only if APS_OPENAI_AUTH=api-key is set on purpose.
+if ($env:APS_OPENAI_AUTH -eq 'api-key') { $env:OPENAI_API_KEY = Plain $s.openai }
 $env:ANTHROPIC_API_KEY = Plain $s.anthropic
 if ($s.openai_model) { $env:APS_OPENAI_MODEL = $s.openai_model }
 # Use the real Anthropic endpoint even if another tool set a different base URL.
