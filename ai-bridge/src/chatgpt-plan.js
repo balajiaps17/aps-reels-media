@@ -16,11 +16,17 @@ const OIDC_CONFIG_URL = 'https://auth.openai.com/.well-known/openid-configuratio
 const RESOURCE = 'https://api.openai.com/v1';
 const SCOPE = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
 const SHARING_SCOPE = 'chatgpt.tokens.use.direct';
-const AGENT_NAME = 'aps-ai-bridge';
+const AGENT_NAME = 'APS AI Bridge';
+const DYNAMIC_CLIENT = 'dynamic_agent_client';
+// ext_agent_host_id must be a stable, per-host `urn:uuid:<v4 uuid>` (the
+// official runtime's format). A bare UUID is rejected by OpenAI with
+// invalid_authorize_request / param ext_agent_host_id.
+const HOST_ID_RE = /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const REDIRECT_RE = /^http:\/\/127\.0\.0\.1:\d{1,5}\/auth\/callback$/;
 
 const b64url = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const randomToken = (n = 32) => b64url(crypto.randomBytes(n));
-const pkce = () => { const verifier = randomToken(48); return { verifier, challenge: b64url(crypto.createHash('sha256').update(verifier).digest()) }; };
+const pkce = () => { const verifier = randomToken(32); return { verifier, challenge: b64url(crypto.createHash('sha256').update(verifier).digest()) }; };
 
 // ---- secret protection -----------------------------------------------------
 // On Windows the tokens are encrypted with DPAPI (only Balaji's Windows account
@@ -49,11 +55,24 @@ class PlanStore {
     this.refreshing = null;
   }
   exists() { return fs.existsSync(this.file); }
+  // Stable identifier for this PC's installation (not an account or secret).
+  // Created once as urn:uuid:<v4>; an older bare-UUID file is upgraded in place
+  // so the same host keeps the same identity.
   hostId() {
     fs.mkdirSync(this.dir, { recursive: true });
-    const f = path.join(this.dir, 'host-id.txt');
-    if (!fs.existsSync(f)) fs.writeFileSync(f, crypto.randomUUID(), { mode: 0o600 });
-    return fs.readFileSync(f, 'utf8').trim();
+    const f = path.join(this.dir, 'chatgpt-host.json');
+    if (fs.existsSync(f)) {
+      const v = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (!v || v.version !== 1 || !HOST_ID_RE.test(v.id)) throw new Error(`saved host identity in ${f} is invalid; restore it or delete it to create a new one`);
+      return v.id;
+    }
+    const old = path.join(this.dir, 'host-id.txt');
+    let uuid = fs.existsSync(old) ? fs.readFileSync(old, 'utf8').trim().toLowerCase() : '';
+    if (!HOST_ID_RE.test(`urn:uuid:${uuid}`)) uuid = crypto.randomUUID();
+    const id = `urn:uuid:${uuid}`;
+    fs.writeFileSync(f, JSON.stringify({ version: 1, id }, null, 2), { mode: 0o600 });
+    if (fs.existsSync(old)) fs.unlinkSync(old);
+    return id;
   }
   read() {
     if (!this.exists()) return null;
@@ -62,7 +81,7 @@ class PlanStore {
   // record: { client_id, sub, email, scopes, expires_at, access_token, refresh_token, model }
   save(rec) {
     fs.mkdirSync(this.dir, { recursive: true });
-    const out = { ...rec, access_token: this.crypt.protect(rec.access_token), refresh_token: rec.refresh_token ? this.crypt.protect(rec.refresh_token) : null, saved: new Date().toISOString() };
+    const out = { ...rec, access_token: rec.access_token ? this.crypt.protect(rec.access_token) : null, refresh_token: rec.refresh_token ? this.crypt.protect(rec.refresh_token) : null, saved: new Date().toISOString() };
     const tmp = this.file + '.tmp';
     fs.writeFileSync(tmp, JSON.stringify(out, null, 2), { mode: 0o600 });
     fs.renameSync(tmp, this.file);
@@ -72,8 +91,15 @@ class PlanStore {
     if (this.cache) return this.cache;
     const r = this.read();
     if (!r) return null;
-    this.cache = { ...r, access_token: this.crypt.unprotect(r.access_token), refresh_token: r.refresh_token ? this.crypt.unprotect(r.refresh_token) : null };
+    this.cache = { ...r, access_token: r.access_token ? this.crypt.unprotect(r.access_token) : null, refresh_token: r.refresh_token ? this.crypt.unprotect(r.refresh_token) : null };
     return this.cache;
+  }
+  // Keep the issued client_id before the code exchange, so a failed or
+  // expired code does not register the app again on the next attempt.
+  saveRegistration(clientId) {
+    const prev = this.read();
+    if (prev?.client_id === clientId) return;
+    this.save({ client_id: clientId, sub: null, email: null, scopes: '', access_token: null, refresh_token: null, expires_at: 0, model: prev?.model || null });
   }
   setModel(slug) {
     const r = this.read();
@@ -84,7 +110,7 @@ class PlanStore {
   }
   status() {
     const r = this.read();
-    if (!r) return { signedIn: false };
+    if (!r || !r.access_token) return { signedIn: false, clientId: r?.client_id || null };
     const scopes = String(r.scopes || '').split(/\s+/);
     return { signedIn: true, sharing: scopes.includes(SHARING_SCOPE), email: r.email || null, model: r.model || null, clientId: r.client_id, expiresAt: r.expires_at };
   }
@@ -139,21 +165,60 @@ async function verifyIdToken(idToken, { clientId, nonce, fetchImpl = fetch }) {
   if (payload.iss !== oidc.issuer) throw new Error('ID token issuer mismatch');
   const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
   if (!aud.includes(clientId)) throw new Error('ID token audience mismatch');
-  if (!payload.exp || payload.exp * 1000 < Date.now() - 60000) throw new Error('ID token expired');
+  if (payload.azp !== undefined ? payload.azp !== clientId : aud.length > 1) throw new Error('ID token authorized party mismatch');
+  if (!payload.exp || payload.exp * 1000 < Date.now() - 5000) throw new Error('ID token expired');
+  if (!payload.iat || typeof payload.sub !== 'string' || !payload.sub) throw new Error('ID token missing iat/sub');
   if (payload.nonce !== nonce) throw new Error('ID token nonce mismatch');
   return payload;
 }
 
-function authorizeUrl({ clientId, redirectUri, state, nonce, challenge, hostId, firstTime }) {
+// First sign-in: client_id=dynamic_agent_client + agent_name_hint (dynamic
+// registration). Later sign-ins: the issued client_id (+ login_hint).
+function authorizeUrl({ clientId, redirectUri, state, nonce, challenge, hostId, loginHint }) {
+  const first = !clientId || clientId === DYNAMIC_CLIENT;
+  if (!HOST_ID_RE.test(String(hostId))) throw new Error(`ext_agent_host_id must be urn:uuid:<v4 uuid>, got ${hostId}`);
+  if (!REDIRECT_RE.test(String(redirectUri))) throw new Error(`redirect_uri must be http://127.0.0.1:<port>/auth/callback, got ${redirectUri}`);
+  if (!state || !nonce || !challenge || state === nonce) throw new Error('fresh state, nonce and PKCE challenge are required');
   const q = new URLSearchParams({
-    client_id: clientId, response_type: 'code', redirect_uri: redirectUri, scope: SCOPE, resource: RESOURCE,
-    state, nonce, code_challenge: challenge, code_challenge_method: 'S256', ext_agent_host_id: hostId,
+    client_id: first ? DYNAMIC_CLIENT : clientId, response_type: 'code', redirect_uri: redirectUri, scope: SCOPE, resource: RESOURCE,
+    state, nonce, code_challenge_method: 'S256', code_challenge: challenge, ext_agent_host_id: hostId,
   });
-  if (firstTime) q.set('agent_name_hint', AGENT_NAME);
+  if (first) q.set('agent_name_hint', AGENT_NAME);
+  else if (loginHint) q.set('login_hint', loginHint);
   return `${AUTHORIZE_URL}?${q}`;
 }
 
+// Checks the loopback callback. Returns { code, clientId } or throws.
+// The issued client_id comes back on the callback; on a first registration it
+// must be present, on a later sign-in it must match the saved one.
+function parseCallback(url, { state, savedClientId }) {
+  const u = new URL(url);
+  const one = (k) => { const all = u.searchParams.getAll(k); if (all.length > 1) throw new Error(`duplicate ${k} in callback`); return all[0] ?? null; };
+  const got = Buffer.from(one('state') || ''), want = Buffer.from(state);
+  if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) throw Object.assign(new Error('state mismatch'), { code: 'state_mismatch' });
+  if (one('error')) throw Object.assign(new Error(`sign-in not completed: ${one('error')} ${one('error_description') || ''}`.trim()), { code: one('error') });
+  const code = one('code');
+  if (!code) throw new Error('callback has no authorization code');
+  const issued = one('client_id');
+  if (savedClientId && savedClientId !== DYNAMIC_CLIENT) {
+    if (issued && issued !== savedClientId) throw new Error('callback client_id does not match the saved registration');
+    return { code, clientId: savedClientId };
+  }
+  if (!issued || issued === DYNAMIC_CLIENT) throw new Error('registration incomplete: OpenAI did not return an issued client_id');
+  return { code, clientId: issued };
+}
+
+function checkTokenResponse(body) {
+  if (typeof body.scope !== 'string') throw new Error('token response did not confirm the granted scopes');
+  if (typeof body.access_token !== 'string' || !body.access_token) throw new Error('token response has no access token');
+  if (String(body.token_type).toLowerCase() !== 'bearer') throw new Error('token response type is not bearer');
+  if (!(Number(body.expires_in) > 0)) throw new Error('token response has no expiry');
+  if (body.scope.split(/\s+/).includes('offline_access') && !body.refresh_token) throw new Error('token response has no refresh token');
+  return body;
+}
+
 async function exchangeCode({ clientId, code, verifier, redirectUri, fetchImpl = fetch }) {
+  if (!clientId || clientId === DYNAMIC_CLIENT) throw new Error('token exchange needs the issued client_id, never dynamic_agent_client');
   const res = await fetchImpl(TOKEN_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -161,8 +226,8 @@ async function exchangeCode({ clientId, code, verifier, redirectUri, fetchImpl =
     signal: AbortSignal.timeout(30000),
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok || !body.access_token) throw Object.assign(new Error(`token exchange failed: ${body.error || res.status} ${body.error_description || ''}`.trim()), { code: body.error });
-  return body;
+  if (!res.ok) { const err = body.error?.code || body.error; throw Object.assign(new Error(`token exchange failed: ${err || res.status} ${body.error_description || body.error?.message || ''}`.trim()), { code: err }); }
+  return checkTokenResponse(body);
 }
 
 // Models the signed-in ChatGPT account can use (slug + display name).
@@ -174,4 +239,4 @@ async function listPlanModels(accessToken, fetchImpl = fetch) {
   return list.filter(m => !m.visibility || m.visibility === 'list').map(m => ({ slug: m.slug, name: m.display_name || m.slug }));
 }
 
-module.exports = { PlanStore, verifyIdToken, authorizeUrl, exchangeCode, listPlanModels, pkce, randomToken, SCOPE, SHARING_SCOPE, RESOURCE, AGENT_NAME };
+module.exports = { PlanStore, verifyIdToken, authorizeUrl, parseCallback, checkTokenResponse, exchangeCode, listPlanModels, pkce, randomToken, SCOPE, SHARING_SCOPE, RESOURCE, AGENT_NAME, DYNAMIC_CLIENT, HOST_ID_RE, AUTHORIZE_URL };

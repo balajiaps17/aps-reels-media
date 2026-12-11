@@ -40,15 +40,15 @@ function listen(ports) {
   if (typeof arg('--set-model') === 'string') { store.setModel(arg('--set-model')); console.log(`Model set to ${arg('--set-model')}.`); return; }
 
   const prev = store.read();
-  const clientId = prev?.client_id || 'dynamic_agent_client';
-  const firstTime = !prev?.client_id;
+  const savedClientId = prev?.client_id || null;
   const hostId = store.hostId();
   const { verifier, challenge } = P.pkce();
-  const state = P.randomToken(24);
-  const nonce = P.randomToken(24);
+  const state = P.randomToken(32);
+  const nonce = P.randomToken(32);
   const { srv, port } = await listen([1455, 1456, 1457, 1458, 1459]);
   const redirectUri = `http://127.0.0.1:${port}/auth/callback`;
-  const url = P.authorizeUrl({ clientId, redirectUri, state, nonce, challenge, hostId, firstTime });
+  const url = P.authorizeUrl({ clientId: savedClientId, redirectUri, state, nonce, challenge, hostId, loginHint: prev?.email || undefined });
+  console.log(`Host id: ${hostId}  (${savedClientId ? 'returning sign-in, client ' + savedClientId : 'first sign-in: dynamic registration'})`);
 
   const done = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('timed out after 10 minutes waiting for the browser sign-in')), 600000);
@@ -56,19 +56,29 @@ function listen(ports) {
       const u = new URL(req.url, redirectUri);
       if (u.pathname !== '/auth/callback') { res.writeHead(404).end(); return; }
       const page = (msg) => { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(`<!doctype html><meta charset="utf-8"><body style="font:18px system-ui;padding:40px">${msg}</body>`); };
-      if (u.searchParams.get('state') !== state) { page('Sign-in check failed (state mismatch). Close this tab and run the sign-in again.'); return; }
+      let cb;
+      try { cb = P.parseCallback(u.href, { state, savedClientId }); }
+      catch (e) {
+        if (e.code === 'state_mismatch') { page('Sign-in check failed (state mismatch). Close this tab and run the sign-in again.'); return; }
+        clearTimeout(timer);
+        page(`Sign-in was not completed: ${String(e.message).replace(/[<>&]/g, '')}. You can close this tab.`);
+        reject(e); return;
+      }
       clearTimeout(timer);
-      if (u.searchParams.get('error')) { page(`Sign-in was not completed: ${u.searchParams.get('error')}. You can close this tab.`); reject(new Error(`sign-in not completed: ${u.searchParams.get('error')} ${u.searchParams.get('error_description') || ''}`)); return; }
       try {
-        const issued = u.searchParams.get('client_id') || clientId;
-        const tok = await P.exchangeCode({ clientId: issued, code: u.searchParams.get('code'), verifier, redirectUri });
+        const issued = cb.clientId;
+        store.saveRegistration(issued);
+        const tok = await P.exchangeCode({ clientId: issued, code: cb.code, verifier, redirectUri });
+        if (typeof tok.id_token !== 'string') throw new Error('OpenAI returned no ID token');
         const claims = await P.verifyIdToken(tok.id_token, { clientId: issued, nonce });
-        const scopes = tok.scope || u.searchParams.get('scope') || '';
+        if (prev?.sub && prev.sub !== claims.sub) throw new Error('signed in to a different ChatGPT account than the saved one; delete secrets\\chatgpt-plan.json first to switch accounts');
+        const scopes = tok.scope;
         const rec = {
           client_id: issued, sub: claims.sub, email: claims.email || null, scopes,
           access_token: tok.access_token, refresh_token: tok.refresh_token || null,
           expires_at: Date.now() + Number(tok.expires_in || 3600) * 1000,
           model: (typeof arg('--model') === 'string' ? arg('--model') : null) || prev?.model || null,
+          id_token_received: new Date().toISOString(),
         };
         store.save(rec);
         page(scopes.split(/\s+/).includes(P.SHARING_SCOPE)
